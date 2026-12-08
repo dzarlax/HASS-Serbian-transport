@@ -1,4 +1,10 @@
 # Changelog
+## [v2.2.1] - 2026-12-08
+
+### 🐛 Bug Fixes
+- chore: stop tracking .DS_Store and .vscode
+
+
 ## [v2.2.0] - 2025-09-19
 
 ### ✨ Features
