@@ -1,0 +1,3 @@
+pytest-homeassistant-custom-component
+# frontend and http are dependencies in manifest.json
+home-assistant-frontend

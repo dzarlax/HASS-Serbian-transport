@@ -8,14 +8,20 @@ from typing import Any
 # Import these at module level
 from homeassistant.config_entries import ConfigFlow, ConfigEntry, OptionsFlow
 from homeassistant.const import CONF_LATITUDE, CONF_LONGITUDE
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import callback
 from homeassistant.data_entry_flow import FlowResult
 import homeassistant.helpers.config_validation as cv
 
 from .const import (
-    DOMAIN, 
-    CONF_SEARCH_RADIUS, 
-    DEFAULT_SEARCH_RADIUS
+    DOMAIN,
+    CONF_SEARCH_RADIUS,
+    DEFAULT_SEARCH_RADIUS,
+    MAX_SEARCH_RADIUS,
+    MIN_SEARCH_RADIUS,
+)
+
+RADIUS_VALIDATOR = vol.All(
+    vol.Coerce(int), vol.Range(min=MIN_SEARCH_RADIUS, max=MAX_SEARCH_RADIUS)
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -23,7 +29,7 @@ _LOGGER = logging.getLogger(__name__)
 class SerbianTransportConfigFlow(ConfigFlow, domain=DOMAIN):
     """Handle a config flow for Serbian Transport."""
 
-    VERSION = 2  # Increment version for migration
+    VERSION = 2
 
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
@@ -71,10 +77,7 @@ class SerbianTransportConfigFlow(ConfigFlow, domain=DOMAIN):
                     vol.Required(
                         CONF_SEARCH_RADIUS,
                         default=DEFAULT_SEARCH_RADIUS
-                    ): vol.All(
-                        vol.Coerce(int),
-                        vol.Range(min=100, max=20000)
-                    ),
+                    ): RADIUS_VALIDATOR,
                 }
             ),
             errors=errors,
@@ -105,11 +108,11 @@ class SerbianTransportOptionsFlow(OptionsFlow):
                 {
                     vol.Required(
                         CONF_SEARCH_RADIUS,
-                        default=self.config_entry.options.get(CONF_SEARCH_RADIUS, DEFAULT_SEARCH_RADIUS)
-                    ): vol.All(
-                        vol.Coerce(int),
-                        vol.Range(min=100, max=20000)
-                    ),
+                        default=self.config_entry.options.get(
+                            CONF_SEARCH_RADIUS,
+                            self.config_entry.data.get(CONF_SEARCH_RADIUS, DEFAULT_SEARCH_RADIUS),
+                        ),
+                    ): RADIUS_VALIDATOR,
                 }
             )
         )

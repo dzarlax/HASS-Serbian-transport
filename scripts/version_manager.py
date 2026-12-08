@@ -7,10 +7,37 @@ Updates version in manifest.json, JavaScript files, and creates git tags.
 import json
 import re
 import subprocess
-import sys
 from pathlib import Path
-from typing import List, Tuple
+from typing import List, Optional, Tuple
 from datetime import datetime
+
+_CONVENTIONAL = re.compile(r'^(?P<type>[a-zA-Z]+)(?:\([^)]*\))?(?P<breaking>!)?:')
+# Pre-conventional-commit history used plain verbs for features.
+_LEGACY_FEATURE_PREFIXES = ('add', 'enhance', 'improve', 'implement')
+
+
+def classify_commit(message: str) -> Optional[str]:
+    """Return the release a commit calls for: 'major', 'minor', 'patch' or None.
+
+    None means the commit does not warrant a release on its own
+    (chore, docs, ci, refactor, test, style, build, ...).
+    """
+    if message.startswith(('BREAKING', 'breaking')):
+        return 'major'
+    match = _CONVENTIONAL.match(message)
+    if match:
+        if match.group('breaking'):
+            return 'major'
+        kind = match.group('type').lower()
+        if kind in ('feat', 'feature'):
+            return 'minor'
+        if kind in ('fix', 'bugfix'):
+            return 'patch'
+        return None
+    if message.lower().startswith(_LEGACY_FEATURE_PREFIXES):
+        return 'minor'
+    return None
+
 
 class VersionManager:
     def __init__(self, project_root: str = "."):
@@ -52,18 +79,7 @@ class VersionManager:
             # Parse conventional commit format
             message = commit.split(' ', 1)[1] if ' ' in commit else commit
             
-            if message.startswith(('feat:', 'feature:')):
-                categorized.append(('minor', message))
-            elif message.startswith(('fix:', 'bugfix:')):
-                categorized.append(('patch', message))
-            elif message.startswith(('BREAKING:', 'breaking:')):
-                categorized.append(('major', message))
-            elif any(message.lower().startswith(prefix) for prefix in [
-                'add', 'enhance', 'improve', 'implement', 'refactor'
-            ]):
-                categorized.append(('minor', message))
-            else:
-                categorized.append(('patch', message))
+            categorized.append((classify_commit(message) or 'other', message))
         
         return categorized
     
@@ -246,18 +262,7 @@ class VersionManager:
             # Parse conventional commit format
             message = commit.split(' ', 1)[1] if ' ' in commit else commit
             
-            if message.startswith(('feat:', 'feature:')):
-                categorized.append(('minor', message))
-            elif message.startswith(('fix:', 'bugfix:')):
-                categorized.append(('patch', message))
-            elif message.startswith(('BREAKING:', 'breaking:')):
-                categorized.append(('major', message))
-            elif any(message.lower().startswith(prefix) for prefix in [
-                'add', 'enhance', 'improve', 'implement', 'refactor'
-            ]):
-                categorized.append(('minor', message))
-            else:
-                categorized.append(('patch', message))
+            categorized.append((classify_commit(message) or 'other', message))
         
         return categorized
     
@@ -384,37 +389,14 @@ class VersionManager:
         
         print()
     
-    def determine_version_increment(self, commits: List[Tuple[str, str]]) -> str:
-        """Determine version increment type based on commits"""
-        has_major = any(msg.startswith(('BREAKING', 'breaking')) for _, msg in commits)
-        has_minor = any(msg.startswith(('feat', 'feature', 'add', 'enhance', 'improve', 'implement')) for _, msg in commits)
-        has_patch = any(msg.startswith(('fix', 'bugfix')) for _, msg in commits)
-        
-        if has_major:
-            return 'major'
-        elif has_minor:
-            return 'minor'
-        elif has_patch:
-            return 'patch'
-        else:
-            return None
-    
-    def increment_version(self, current_version: str, bump_type: str) -> str:
-        """Increment version based on type"""
-        major, minor, patch = map(int, current_version.split('.'))
-        
-        if bump_type == 'major':
-            major += 1
-            minor = 0
-            patch = 0
-        elif bump_type == 'minor':
-            minor += 1
-            patch = 0
-        elif bump_type == 'patch':
-            patch += 1
-        
-        return f"{major}.{minor}.{patch}"
-    
+    def determine_version_increment(self, commits: List[Tuple[str, str]]) -> Optional[str]:
+        """Highest release type called for by the commits, or None."""
+        types = {type_ for type_, _ in commits}
+        for kind in ('major', 'minor', 'patch'):
+            if kind in types:
+                return kind
+        return None
+
     def bump_version(self, force_type: str = None) -> str:
         """Main function to bump version"""
         current_version = self.get_current_version()
@@ -432,18 +414,11 @@ class VersionManager:
         
         print(f"📝 Found {len(commits)} commits since {latest_tag}")
         
-        # Determine increment type
-        if force_type:
-            increment_type = force_type
-        else:
-            increment_type = 'patch'  # default
-            for commit_type, _ in commits:
-                if commit_type == 'major':
-                    increment_type = 'major'
-                    break
-                elif commit_type == 'minor' and increment_type != 'major':
-                    increment_type = 'minor'
-        
+        increment_type = force_type or self.determine_version_increment(commits)
+        if not increment_type:
+            print("🔄 No feat/fix/breaking commits since the last tag. No release needed.")
+            return current_version
+
         # Calculate new version
         new_version = self.increment_version(current_version, increment_type)
         
@@ -461,7 +436,7 @@ def main():
     import argparse
     
     parser = argparse.ArgumentParser(description='Manage versions for Serbian Transport integration')
-    parser.add_argument('action', choices=['bump', 'tag', 'show', 'history', 'changelog'], 
+    parser.add_argument('action', choices=['bump', 'tag', 'show', 'history', 'changelog', 'should-release'], 
                        help='Action to perform')
     parser.add_argument('--type', choices=['major', 'minor', 'patch'], 
                        help='Force version increment type')
@@ -518,6 +493,10 @@ def main():
         commits = vm.parse_commits_since_tag(latest_tag)
         vm.create_git_tag(current, commits)
     
+    elif args.action == 'should-release':
+        commits = vm.parse_commits_since_tag(vm.get_latest_git_tag())
+        print('true' if vm.determine_version_increment(commits) else 'false')
+
     elif args.action == 'history':
         vm.analyze_history()
     

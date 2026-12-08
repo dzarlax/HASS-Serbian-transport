@@ -1,240 +1,166 @@
 """Serbian Transport sensor platform."""
-import logging
-from typing import Dict, Any, Optional
-from homeassistant.components.sensor import SensorEntity, SensorEntityDescription
-from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import CONF_LATITUDE, CONF_LONGITUDE
-from homeassistant.core import HomeAssistant, callback
-from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from homeassistant.helpers.typing import StateType
+from __future__ import annotations
 
-from .coordinator import TransportStationsCoordinator
+import logging
+import math
+from typing import Any
+
+from homeassistant.components.sensor import SensorEntity
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers.device_registry import DeviceInfo
+from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.update_coordinator import CoordinatorEntity
+
 from .const import (
-    DOMAIN, 
-    CONF_SEARCH_RADIUS, 
-    DEFAULT_SEARCH_RADIUS,
-    SENSOR_TYPES,
+    ATTR_STATION_COUNT,
     ATTR_STATIONS,
-    ATTR_STATION_COUNT
+    CONF_SEARCH_RADIUS,
+    DEFAULT_SEARCH_RADIUS,
+    DOMAIN,
 )
+from .coordinator import TransportStationsCoordinator
 
 _LOGGER = logging.getLogger(__name__)
 
-async def async_setup_platform(
-    hass: HomeAssistant, 
-    config: Dict[str, Any], 
-    add_entities: AddEntitiesCallback, 
-    discovery_info: Optional[Dict[str, Any]] = None
-) -> None:
-    """Set up sensors from configuration.yaml (legacy support)."""
-    _LOGGER.warning("Configuration via configuration.yaml is deprecated. Please use the UI configuration.")
-    
-    lat = config.get("lat", hass.config.latitude)
-    lon = config.get("lon", hass.config.longitude) 
-    rad = config.get(CONF_SEARCH_RADIUS, DEFAULT_SEARCH_RADIUS)
+DEVICE_INFO = DeviceInfo(
+    identifiers={(DOMAIN, "transport_stations")},
+    name="Serbian Transport",
+    manufacturer="Serbian Transport Integration",
+    model="Transport Monitor",
+)
 
+
+def minutes_left(seconds_left: int) -> int:
+    """Round seconds up to whole minutes, like the Lovelace card does."""
+    return max(0, math.ceil(seconds_left / 60))
+
+
+async def async_setup_platform(
+    hass: HomeAssistant,
+    config: dict[str, Any],
+    add_entities: AddEntitiesCallback,
+    discovery_info: dict[str, Any] | None = None,
+) -> None:
+    """Set up sensors from configuration.yaml (legacy)."""
+    _LOGGER.warning(
+        "Configuration via configuration.yaml is deprecated. Please use the UI configuration."
+    )
+    lat = config.get("lat", hass.config.latitude)
+    lon = config.get("lon", hass.config.longitude)
+    rad = config.get(CONF_SEARCH_RADIUS, DEFAULT_SEARCH_RADIUS)
     if lat is None or lon is None:
         _LOGGER.error("Latitude and longitude must be configured")
         return
 
     coordinator = TransportStationsCoordinator(hass, lat, lon, rad)
-    await coordinator.async_config_entry_first_refresh()
+    await coordinator.async_refresh()
+    add_entities(
+        [
+            TransportStationsCountSensor(coordinator),
+            TransportNextDepartureSensor(coordinator),
+        ]
+    )
 
-    sensors = [
-        TransportStationsCountSensor(coordinator),
-    ]
-    add_entities(sensors, True)
 
 async def async_setup_entry(
-    hass: HomeAssistant, 
-    entry: ConfigEntry, 
-    async_add_entities: AddEntitiesCallback
+    hass: HomeAssistant,
+    entry: ConfigEntry,
+    async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up sensors from a config entry."""
-    # Support for both new and legacy config keys for backward compatibility
-    lat = entry.data.get("latitude") or entry.data.get(CONF_LATITUDE, hass.config.latitude)
-    lon = entry.data.get("longitude") or entry.data.get(CONF_LONGITUDE, hass.config.longitude)
-    rad = entry.data.get(CONF_SEARCH_RADIUS) or entry.data.get("search_rad", DEFAULT_SEARCH_RADIUS)
+    coordinator: TransportStationsCoordinator = entry.runtime_data
+    async_add_entities(
+        [
+            TransportStationsCountSensor(coordinator),
+            TransportNextDepartureSensor(coordinator),
+        ]
+    )
 
-    if lat is None or lon is None:
-        _LOGGER.error("Latitude and longitude must be configured")
-        return
 
-    _LOGGER.debug("Setting up sensors for coordinates (%.6f, %.6f) with radius %dm", lat, lon, rad)
-    _LOGGER.debug("Entry data keys: %s", list(entry.data.keys()))
-    _LOGGER.debug("Entry data values: %s", entry.data)
-
-    coordinator = TransportStationsCoordinator(hass, lat, lon, rad)
-    
-    try:
-        await coordinator.async_config_entry_first_refresh()
-    except Exception as e:
-        _LOGGER.error("Failed to fetch initial data: %s", e)
-        # Continue setup even if initial fetch fails - coordinator will retry
-
-    sensors = [
-        TransportStationsCountSensor(coordinator),
-        TransportNextDepartureSensor(coordinator),
-    ]
-    async_add_entities(sensors, True)
-
-class TransportStationsCountSensor(SensorEntity):
-    """Sensor that shows the count of nearby transport stations."""
+class TransportStationsCountSensor(
+    CoordinatorEntity[TransportStationsCoordinator], SensorEntity
+):
+    """Number of nearby stations; the full station list is in attributes."""
 
     _attr_has_entity_name = True
     _attr_name = "Stations Count"
     _attr_icon = "mdi:bus-stop"
     _attr_native_unit_of_measurement = "stations"
-
-    def __init__(self, coordinator: TransportStationsCoordinator) -> None:
-        """Initialize the sensor."""
-        self._coordinator = coordinator
-        self._attr_unique_id = f"{DOMAIN}_stations_count"
-        self._attr_device_info = {
-            "identifiers": {(DOMAIN, "transport_stations")},
-            "name": "Serbian Transport",
-            "manufacturer": "Serbian Transport Integration",
-            "model": "Transport Monitor",
-        }
+    _attr_unique_id = f"{DOMAIN}_stations_count"
+    _attr_device_info = DEVICE_INFO
+    # The station list is large and changes every update: the Lovelace card
+    # reads it from the live state, the recorder does not need to store it.
+    _unrecorded_attributes = frozenset({ATTR_STATIONS})
 
     @property
-    def should_poll(self) -> bool:
-        """Disable polling - we use coordinator."""
-        return False
-
-    @property
-    def native_value(self) -> Optional[int]:
+    def native_value(self) -> int:
         """Return the number of stations."""
-        return self._coordinator.station_count
+        return self.coordinator.station_count
 
     @property
-    def available(self) -> bool:
-        """Return True if sensor is available."""
-        return self._coordinator.last_update_success
-
-    @property
-    def extra_state_attributes(self) -> Dict[str, Any]:
-        """Return additional state attributes."""
-        if not self._coordinator.has_data:
-            _LOGGER.debug("No coordinator data available for stations count sensor")
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Return the station list and search parameters."""
+        if not self.coordinator.has_data:
             return {}
-        
-        stations_data = self._coordinator.data
-        _LOGGER.debug("Stations count sensor returning %d stations: %s", 
-                     len(stations_data) if stations_data else 0, 
-                     [s.get('name', 'Unknown') for s in stations_data[:3]] if stations_data else [])
-        
         return {
-            ATTR_STATIONS: stations_data,
-            ATTR_STATION_COUNT: self._coordinator.station_count,
-            "last_update_success": self._coordinator.last_update_success,
-            "search_radius": self._coordinator.rad,
-            "coordinates": f"{self._coordinator.lat:.6f}, {self._coordinator.lon:.6f}"
+            ATTR_STATIONS: self.coordinator.data,
+            ATTR_STATION_COUNT: self.coordinator.station_count,
+            "city": self.coordinator.city,
+            "search_radius": self.coordinator.rad,
+            "coordinates": f"{self.coordinator.lat:.6f}, {self.coordinator.lon:.6f}",
         }
 
-    @callback
-    def _handle_coordinator_update(self) -> None:
-        """Handle updated data from the coordinator."""
-        self.async_write_ha_state()
 
-    async def async_added_to_hass(self) -> None:
-        """Register callbacks."""
-        await super().async_added_to_hass()
-        self._coordinator.async_add_listener(self._handle_coordinator_update)
-
-    async def async_will_remove_from_hass(self) -> None:
-        """Unregister callbacks."""
-        self._coordinator.async_remove_listener(self._handle_coordinator_update)
-        await super().async_will_remove_from_hass()
-
-
-class TransportNextDepartureSensor(SensorEntity):
-    """Sensor that shows the next departure time in minutes."""
+class TransportNextDepartureSensor(
+    CoordinatorEntity[TransportStationsCoordinator], SensorEntity
+):
+    """Minutes until the next departure from any nearby station."""
 
     _attr_has_entity_name = True
     _attr_name = "Next Departure"
     _attr_icon = "mdi:bus-clock"
     _attr_native_unit_of_measurement = "min"
+    _attr_unique_id = f"{DOMAIN}_next_departure"
+    _attr_device_info = DEVICE_INFO
+    _unrecorded_attributes = frozenset({"all_departures"})
 
-    def __init__(self, coordinator: TransportStationsCoordinator) -> None:
-        """Initialize the sensor."""
-        self._coordinator = coordinator
-        self._attr_unique_id = f"{DOMAIN}_next_departure"
-        self._attr_device_info = {
-            "identifiers": {(DOMAIN, "transport_stations")},
-            "name": "Serbian Transport",
-            "manufacturer": "Serbian Transport Integration",
-            "model": "Transport Monitor",
-        }
-
-    @property
-    def should_poll(self) -> bool:
-        """Disable polling - we use coordinator."""
-        return False
-
-    @property
-    def native_value(self) -> Optional[int]:
-        """Return the time until next departure in minutes."""
-        if not self._coordinator.has_data:
-            return None
-            
-        min_departure = None
-        for station in self._coordinator.data:
-            vehicles = station.get("vehicles", [])
-            for vehicle in vehicles:
-                seconds_left = vehicle.get("secondsLeft")
-                if seconds_left is not None:
-                    minutes = max(1, int(seconds_left / 60))  # At least 1 minute
-                    if min_departure is None or minutes < min_departure:
-                        min_departure = minutes
-                        
-        return min_departure
-
-    @property
-    def available(self) -> bool:
-        """Return True if sensor is available."""
-        return self._coordinator.last_update_success and self._coordinator.has_data
-
-    @property
-    def extra_state_attributes(self) -> Dict[str, Any]:
-        """Return additional state attributes."""
-        if not self._coordinator.has_data:
-            return {}
-            
+    def _departures(self) -> list[dict[str, Any]]:
         departures = []
-        for station in self._coordinator.data:
-            vehicles = station.get("vehicles", [])
-            for vehicle in vehicles:
+        for station in self.coordinator.data or []:
+            for vehicle in station.get("vehicles") or []:
                 seconds_left = vehicle.get("secondsLeft")
-                if seconds_left is not None:
-                    departures.append({
+                if seconds_left is None:
+                    continue
+                departures.append(
+                    {
                         "station": station.get("name", "Unknown"),
                         "line": vehicle.get("lineNumber", "Unknown"),
                         "destination": vehicle.get("lineName", "Unknown"),
-                        "minutes": max(1, int(seconds_left / 60)),
-                        "stations_between": vehicle.get("stationsBetween", 0)
-                    })
-        
-        # Sort by departure time
-        departures.sort(key=lambda x: x["minutes"])
-        
+                        "minutes": minutes_left(seconds_left),
+                        "stations_between": vehicle.get("stationsBetween", 0),
+                        "scheduled": bool(vehicle.get("scheduled", False)),
+                    }
+                )
+        departures.sort(key=lambda d: d["minutes"])
+        return departures
+
+    @property
+    def available(self) -> bool:
+        """Unavailable when there are no stations to report on."""
+        return super().available and self.coordinator.has_data
+
+    @property
+    def native_value(self) -> int | None:
+        """Return minutes until the next departure."""
+        departures = self._departures()
+        return departures[0]["minutes"] if departures else None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Return the nearest departures."""
+        departures = self._departures()
         return {
-            "all_departures": departures[:10],  # Limit to 10 nearest
+            "all_departures": departures[:10],
             "departure_count": len(departures),
-            "last_update_success": self._coordinator.last_update_success,
         }
-
-    @callback
-    def _handle_coordinator_update(self) -> None:
-        """Handle updated data from the coordinator."""
-        self.async_write_ha_state()
-
-    async def async_added_to_hass(self) -> None:
-        """Register callbacks."""
-        await super().async_added_to_hass()
-        self._coordinator.async_add_listener(self._handle_coordinator_update)
-
-    async def async_will_remove_from_hass(self) -> None:
-        """Unregister callbacks."""
-        self._coordinator.async_remove_listener(self._handle_coordinator_update)
-        await super().async_will_remove_from_hass()
