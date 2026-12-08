@@ -1,6 +1,6 @@
 import { LitElement, html, css } from 'https://cdn.jsdelivr.net/gh/lit/dist@2/core/lit-core.min.js';
 
-// Transport Card v2.2.1 - 2026-12-08
+// Transport Card v2.2.2 - 2026-12-08
 export class TransportCard extends LitElement {
   static get properties() {
     return {

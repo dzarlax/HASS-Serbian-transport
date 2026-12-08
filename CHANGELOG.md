@@ -1,4 +1,10 @@
 # Changelog
+## [v2.2.2] - 2026-12-08
+
+### 🐛 Bug Fixes
+- fix: restore city selection, migration and unload; release only on feat/fix
+
+
 ## [v2.2.1] - 2026-12-08
 
 ### 🐛 Bug Fixes
